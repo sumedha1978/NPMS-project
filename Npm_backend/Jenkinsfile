@@ -1,0 +1,134 @@
+pipeline {
+    agent { label 'docker-node' }
+
+    triggers {
+        githubPush()
+    }
+
+    options {
+        skipDefaultCheckout(true)
+        disableConcurrentBuilds()
+    }
+
+    environment {
+        REPO_NAME = 'npm-backend'
+    }
+
+    stages {
+        stage('Git Clone & Get Commit SHA') {
+            steps {
+                cleanWs()
+
+                git branch: 'Npm-Devops2027-prod',
+                    url: 'https://github.com/mokshada17/Npm_backend.git',
+                    credentialsId: 'github-creds'
+
+                script {
+                    def sha = sh(
+                        script: 'git rev-parse --short HEAD',
+                        returnStdout: true
+                    ).trim()
+
+                    if (!sha) {
+                        error('Could not determine the Git commit SHA.')
+                    }
+
+                    env.GIT_SHA = sha
+                    echo "Building from Git Commit SHA: ${env.GIT_SHA}"
+                }
+            }
+        }
+
+        stage('Docker Build & Push to ECR') {
+            steps {
+                withCredentials([
+                    string(credentialsId: 'aws-account-id', variable: 'AWS_ACCOUNT_ID'),
+                    string(credentialsId: 'aws-region', variable: 'REGION')
+                ]) {
+                    sh '''#!/bin/bash
+set -euo pipefail
+
+: "${GIT_SHA:?GIT_SHA is empty; refusing to build}"
+
+LOGIN_URL="${AWS_ACCOUNT_ID}.dkr.ecr.${REGION}.amazonaws.com"
+SHA_IMAGE="${LOGIN_URL}/${REPO_NAME}:${GIT_SHA}"
+LATEST_IMAGE="${LOGIN_URL}/${REPO_NAME}:latest"
+
+echo "=== Logging into AWS ECR ==="
+aws ecr get-login-password --region "$REGION" \
+    | docker login --username AWS --password-stdin "$LOGIN_URL"
+
+echo "=== Building image: $SHA_IMAGE ==="
+docker build -t "$SHA_IMAGE" .
+
+echo "=== Tagging and pushing images ==="
+docker tag "$SHA_IMAGE" "$LATEST_IMAGE"
+docker push "$SHA_IMAGE"
+docker push "$LATEST_IMAGE"
+
+echo "=== Cleaning local images ==="
+docker image rm "$SHA_IMAGE" "$LATEST_IMAGE" >/dev/null 2>&1 || true
+docker image prune -f
+'''
+                }
+            }
+        }
+
+        stage('Deploy to EC2') {
+            steps {
+                withCredentials([
+                    sshUserPrivateKey(
+                        credentialsId: 'ec2-ssh',
+                        keyFileVariable: 'EC2_KEY',
+                        usernameVariable: 'EC2_USER'
+                    ),
+                    string(credentialsId: 'ec2-ip', variable: 'EC2_IP'),
+                    string(credentialsId: 'aws-account-id', variable: 'AWS_ACCOUNT_ID'),
+                    string(credentialsId: 'aws-region', variable: 'REGION')
+                ]) {
+                    sh '''#!/bin/bash
+set -euo pipefail
+
+: "${GIT_SHA:?GIT_SHA is empty; refusing to deploy}"
+
+LOGIN_URL="${AWS_ACCOUNT_ID}.dkr.ecr.${REGION}.amazonaws.com"
+
+ssh -i "$EC2_KEY" \
+    -o StrictHostKeyChecking=no \
+    "$EC2_USER@$EC2_IP" \
+    "bash -s -- '$GIT_SHA' '$REGION' '$LOGIN_URL'" <<'REMOTE'
+set -euo pipefail
+
+GIT_SHA="$1"
+REGION="$2"
+LOGIN_URL="$3"
+
+echo "=== Logging into AWS ECR on EC2 ==="
+aws ecr get-login-password --region "$REGION" \
+    | sudo docker login --username AWS --password-stdin "$LOGIN_URL"
+
+echo "=== Deploying Backend with tag: $GIT_SHA ==="
+cd /opt/Npm_backend
+sudo IMAGE_TAG="$GIT_SHA" docker compose pull backend
+sudo IMAGE_TAG="$GIT_SHA" docker compose up -d --force-recreate backend
+sudo docker compose ps backend
+sudo docker image prune -f
+REMOTE
+'''
+                }
+            }
+        }
+    }
+
+    post {
+        success {
+            echo "✅ Backend deployed successfully | Git SHA: ${env.GIT_SHA}"
+        }
+        failure {
+            echo "❌ Backend deployment failed | Git SHA: ${env.GIT_SHA}"
+        }
+        always {
+            cleanWs()
+        }
+    }
+}

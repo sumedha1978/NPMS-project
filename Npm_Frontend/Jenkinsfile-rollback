@@ -1,0 +1,59 @@
+pipeline {
+    agent { label 'docker-node' }
+
+    parameters {
+        string(name: 'IMAGE_TAG', defaultValue: '', description: 'Enter Git SHA (e.g. 48e684b9) of the version to rollback to')
+    }
+
+    stages {
+        stage('Validate Input') {
+            steps {
+                script {
+                    if (params.IMAGE_TAG.trim().isEmpty()) {
+                        error("❌ ERROR: Please provide a valid Git SHA / Image Tag.")
+                    }
+                    echo "Rolling back Frontend to Image Tag: ${params.IMAGE_TAG}"
+                }
+            }
+        }
+
+        stage('Rollback Frontend on EC2') {
+            steps {
+                withCredentials([
+                    sshUserPrivateKey(credentialsId: 'ec2-ssh',
+                                      keyFileVariable: 'EC2_KEY',
+                                      usernameVariable: 'EC2_USER'),
+                    string(credentialsId: 'ec2-ip', variable: 'EC2_IP'),
+                    string(credentialsId: 'aws-account-id', variable: 'AWS_ACCOUNT_ID'),
+                    string(credentialsId: 'aws-region', variable: 'REGION')
+                ]) {
+                    sh '''
+                      LOGIN_URL="${AWS_ACCOUNT_ID}.dkr.ecr.${REGION}.amazonaws.com"
+
+                      ssh -i "$EC2_KEY" -o StrictHostKeyChecking=no "$EC2_USER@$EC2_IP" "
+                        echo '=== Logging into AWS ECR on EC2 ==='
+                        aws ecr get-login-password --region $REGION \
+                          | sudo docker login --username AWS --password-stdin $LOGIN_URL &&
+
+                        echo '=== Rolling back Frontend to Image Tag: ${IMAGE_TAG} ==='
+                        cd /opt/Npm_Frontend &&
+                        sudo IMAGE_TAG=${IMAGE_TAG} docker compose pull frontend &&
+                        sudo IMAGE_TAG=${IMAGE_TAG} docker compose up -d --force-recreate frontend &&
+                        sudo docker compose ps frontend &&
+                        sudo docker image prune -f
+                      "
+                    '''
+                }
+            }
+        }
+    }
+
+    post {
+        success {
+            echo "✅ Frontend successfully rolled back to: ${params.IMAGE_TAG}"
+        }
+        failure {
+            echo "❌ Frontend rollback failed."
+        }
+    }
+}

@@ -1,0 +1,15 @@
+services:
+  backend:
+    image: 463200133991.dkr.ecr.ap-south-1.amazonaws.com/npm-backend:${IMAGE_TAG:-latest}
+    command: python run.py
+    env_file:
+      - .env                 # use the .env inside /opt/Npm_backend
+    ports:
+      - "5000:5000"          # map host 5000 to container 5000
+    networks:
+      - npms-network
+    restart: always          # auto-restart on failure
+
+networks:
+  npms-network:
+    external: true

@@ -1,0 +1,22 @@
+const config = {
+ 
+
+     serverURL:"http://13.232.16.97:5000/",
+     //serverURL:"http://13.203.253.8:5000/",
+     //serverURL:"http://65.2.108.231:5000/",
+     
+
+
+    // serverURL:"http://localhost:5000/",
+
+MQTT_BROKER_HOST:"13.232.16.97",
+MQTT_USERNAME:"Fotacontroller",
+MQTT_PASSWORD:"Fotademo"
+
+
+// MQTT_BROKER_HOST:"65.2.108.231",
+// MQTT_USERNAME:"npm",
+// MQTT_PASSWORD:"admin123"
+};
+
+export default config;

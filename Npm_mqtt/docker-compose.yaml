@@ -1,0 +1,15 @@
+services:
+  mqtt:
+    build: .
+    ports:
+      - "1883:1883"   # always expose Mosquitto on 1883
+    networks:
+      - npms-network
+    volumes:
+      - ./data:/mosquitto/data
+      - ./log:/mosquitto/log
+      - ./password.txt:/mosquitto/config/password.txt
+networks:
+  npms-network:
+    external: true
+

@@ -1,0 +1,97 @@
+pipeline {
+    agent { label 'docker-node' }
+
+    triggers { githubPush() }
+
+    environment {
+        REPO_NAME = "npm-frontend"
+    }
+
+    stages {
+        stage('Git Clone & Get Commit SHA') {
+            steps {
+                cleanWs()
+                git branch: 'Npm-Devops2027-prod',
+                    url: 'https://github.com/mokshada17/Npm_Frontend.git',
+                    credentialsId: 'github-creds'
+                script {
+                    env.GIT_SHA = sh(script: 'git rev-parse --short HEAD', returnStdout: true).trim()
+                    echo "Building from Git Commit SHA: ${env.GIT_SHA}"
+                }
+            }
+        }
+
+        stage('Docker Build & Push to ECR') {
+            steps {
+                withCredentials([
+                    string(credentialsId: 'aws-account-id', variable: 'AWS_ACCOUNT_ID'),
+                    string(credentialsId: 'aws-region', variable: 'REGION')
+                ]) {
+                    sh '''
+                      LOGIN_URL="${AWS_ACCOUNT_ID}.dkr.ecr.${REGION}.amazonaws.com"
+
+                      echo "=== Logging into AWS ECR ==="
+                      aws ecr get-login-password --region "$REGION" \
+                        | docker login --username AWS --password-stdin "$LOGIN_URL"
+
+                      echo "=== Building Docker Image ==="
+                      docker build --no-cache -t "$REPO_NAME" .
+
+                      echo "=== Tagging Docker Images ==="
+                      docker tag "$REPO_NAME:latest" "$LOGIN_URL/$REPO_NAME:${GIT_SHA}"
+                      docker tag "$REPO_NAME:latest" "$LOGIN_URL/$REPO_NAME:latest"
+
+                      echo "=== Pushing Images to AWS ECR ==="
+                      docker push "$LOGIN_URL/$REPO_NAME:${GIT_SHA}"
+                      docker push "$LOGIN_URL/$REPO_NAME:latest"
+
+                      echo "=== Cleaning local unused images ==="
+                      docker image prune -f
+                    '''
+                }
+            }
+        }
+
+        stage('Deploy to EC2') {
+            steps {
+                withCredentials([
+                    sshUserPrivateKey(credentialsId: 'ec2-ssh',
+                                      keyFileVariable: 'EC2_KEY',
+                                      usernameVariable: 'EC2_USER'),
+                    string(credentialsId: 'ec2-ip', variable: 'EC2_IP'),
+                    string(credentialsId: 'aws-account-id', variable: 'AWS_ACCOUNT_ID'),
+                    string(credentialsId: 'aws-region', variable: 'REGION')
+                ]) {
+                    sh '''
+                      LOGIN_URL="${AWS_ACCOUNT_ID}.dkr.ecr.${REGION}.amazonaws.com"
+
+                      ssh -i "$EC2_KEY" -o StrictHostKeyChecking=no "$EC2_USER@$EC2_IP" "
+                        echo '=== Logging into AWS ECR on EC2 ==='
+                        aws ecr get-login-password --region $REGION \
+                          | sudo docker login --username AWS --password-stdin $LOGIN_URL &&
+
+                        echo '=== Deploying Frontend with Tag: ${GIT_SHA} ==='
+                        cd /opt/Npm_Frontend &&
+                        IMAGE_TAG=${GIT_SHA} sudo docker compose pull frontend &&
+                        IMAGE_TAG=${GIT_SHA} sudo docker compose up -d --force-recreate frontend &&
+                        sudo docker compose ps frontend &&
+                        sudo docker image prune -f
+                      "
+                    '''
+                }
+            }
+        }
+    }
+
+    post {
+        success {
+            echo "✅ Frontend deployed successfully | Git SHA: ${env.GIT_SHA}"
+        }
+        failure {
+            echo "❌ Frontend deployment failed | Git SHA: ${env.GIT_SHA}"
+        }
+        always {
+            cleanWs()
+        }
+    }
+}

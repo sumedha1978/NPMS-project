@@ -1,0 +1,7 @@
+FROM postgres:15-alpine
+ENV POSTGRES_DB=${POSTGRES_DB}
+ENV POSTGRES_USER=${POSTGRES_USER}
+ENV POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+COPY npmdumpp.sql /docker-entrypoint-initdb.d/init.sql
+EXPOSE 5432
+

@@ -1,0 +1,70 @@
+pipeline {
+    agent { label 'docker-node' }
+
+    parameters {
+        string(
+            name: 'IMAGE_TAG',
+            defaultValue: '',
+            description: 'Enter an existing backend Git SHA tag from ECR'
+        )
+    }
+
+    stages {
+        stage('Validate Input') {
+            steps {
+                script {
+                    def tag = (params.IMAGE_TAG ?: '').trim()
+
+                    if (!(tag ==~ /[0-9a-fA-F]{7,40}/)) {
+                        error('Please enter a valid Git SHA image tag.')
+                    }
+
+                    env.ROLLBACK_TAG = tag
+                    echo "Rolling back Backend to image tag: ${env.ROLLBACK_TAG}"
+                }
+            }
+        }
+
+        stage('Rollback Backend on EC2') {
+            steps {
+                withCredentials([
+                    sshUserPrivateKey(
+                        credentialsId: 'ec2-ssh',
+                        keyFileVariable: 'EC2_KEY',
+                        usernameVariable: 'EC2_USER'
+                    ),
+                    string(credentialsId: 'ec2-ip', variable: 'EC2_IP'),
+                    string(credentialsId: 'aws-account-id', variable: 'AWS_ACCOUNT_ID'),
+                    string(credentialsId: 'aws-region', variable: 'REGION')
+                ]) {
+                    sh '''
+                        set -eu
+                        LOGIN_URL="${AWS_ACCOUNT_ID}.dkr.ecr.${REGION}.amazonaws.com"
+
+                        ssh -i "$EC2_KEY" -o StrictHostKeyChecking=no "$EC2_USER@$EC2_IP" "
+                            set -e
+                            echo '=== Logging into AWS ECR on EC2 ==='
+                            aws ecr get-login-password --region $REGION |
+                              sudo docker login --username AWS --password-stdin $LOGIN_URL
+
+                            echo '=== Rolling back Backend to ${ROLLBACK_TAG} ==='
+                            cd /opt/Npm_backend
+                            sudo IMAGE_TAG=${ROLLBACK_TAG} docker compose pull backend
+                            sudo IMAGE_TAG=${ROLLBACK_TAG} docker compose up -d --force-recreate backend
+                            sudo docker compose ps backend
+                        "
+                    '''
+                }
+            }
+        }
+    }
+
+    post {
+        success {
+            echo "✅ Backend rolled back to: ${params.IMAGE_TAG}"
+        }
+        failure {
+            echo "❌ Backend rollback failed."
+        }
+    }
+}

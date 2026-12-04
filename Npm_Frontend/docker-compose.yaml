@@ -1,0 +1,13 @@
+services:
+  frontend:
+    image: 463200133991.dkr.ecr.ap-south-1.amazonaws.com/npm-frontend:${IMAGE_TAG:-latest}
+    env_file: .env
+    ports:
+      - "3001:3001"
+    restart: always
+    networks:
+      - npms-network
+
+networks:
+  npms-network:
+    external: true
